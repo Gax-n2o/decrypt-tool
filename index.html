@@ -37,8 +37,8 @@
 <label for="password">Contraseña:</label>
 <input type="password" id="password" placeholder="Ingresa tu contraseña">
 
-<label for="jsonFile">O sube el archivo del correo (.txt / .json / .eml):</label>
-<input type="file" id="jsonFile" accept=".txt,.json,.eml,text/plain,application/json">
+<label for="jsonFile">O sube el archivo del correo (.txt / .json / .eml / .pdf):</label>
+<input type="file" id="jsonFile" accept=".txt,.json,.eml,.pdf,text/plain,application/json,application/pdf">
 
 <label for="ciphertext">Datos cifrados (se rellena al subir el archivo o pégalo aquí):</label>
 <textarea id="ciphertext" placeholder="Pega el bloque JSON del correo o sube el archivo arriba"></textarea>
@@ -56,27 +56,73 @@
   <p id="errorMsg"></p>
 </div>
 
+<!-- pdf.js para leer PDFs en el navegador -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script>
+if (window.pdfjsLib) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+}
+
 if (!window.crypto || !window.crypto.subtle) {
   document.getElementById('secureWarning').classList.remove('hidden');
 }
 
-// Rellenar automáticamente el textarea al subir un archivo de correo
-document.getElementById('jsonFile').addEventListener('change', function (e) {
+function extractJsonFromText(content) {
+  // Buscar el bloque que empieza con { y contiene "nonce" y "ciphertext"
+  const start = content.indexOf('{');
+  const end = content.lastIndexOf('}');
+  if (start !== -1 && end !== -1 && end > start) {
+    const candidate = content.slice(start, end + 1);
+    try {
+      JSON.parse(candidate);
+      return candidate;
+    } catch (e) {
+      // Puede haber caracteres raros o saltos de línea dentro del JSON por el PDF
+      const compact = candidate.replace(/\s+/g, '');
+      try {
+        JSON.parse(compact);
+        return compact;
+      } catch (e2) {
+        return candidate;
+      }
+    }
+  }
+  return content;
+}
+
+async function extractTextFromPdf(arrayBuffer) {
+  if (!window.pdfjsLib) {
+    throw new Error("pdf.js no está cargado (sin conexión o CDN bloqueado).");
+  }
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  let fullText = "";
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const textContent = await page.getTextContent();
+    const pageText = textContent.items.map(item => item.str).join(' ');
+    fullText += pageText + "\n";
+  }
+  return fullText;
+}
+
+document.getElementById('jsonFile').addEventListener('change', async function (e) {
   const file = e.target.files[0];
   if (!file) return;
-  const reader = new FileReader();
-  reader.onload = function (ev) {
-    const content = ev.target.result;
-    // Extraer el primer bloque JSON { ... } del contenido
-    const match = content.match(/\{[\s\S]*\}/);
-    if (match) {
-      document.getElementById('ciphertext').value = match[0];
+
+  const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+
+  try {
+    if (isPdf) {
+      const buf = await file.arrayBuffer();
+      const text = await extractTextFromPdf(buf);
+      document.getElementById('ciphertext').value = extractJsonFromText(text);
     } else {
-      document.getElementById('ciphertext').value = content;
+      const content = await file.text();
+      document.getElementById('ciphertext').value = extractJsonFromText(content);
     }
-  };
-  reader.readAsText(file);
+  } catch (err) {
+    showError("No se pudo leer el archivo: " + err.message);
+  }
 });
 
 async function decrypt() {
